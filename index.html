@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>奇異吸子實驗室｜Lorenz・Rössler・Aizawa 混沌吸引子</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0b0e1a;color:#e8ecf8}
+header,main,footer{max-width:1080px;margin:auto;padding:16px}h1{font-size:clamp(1.4rem,4vw,2.2rem);margin:.2em 0}
+.sub{color:#a9b4d4;line-height:1.6}.grid{display:grid;grid-template-columns:1fr;gap:16px}
+@media(min-width:860px){.grid{grid-template-columns:2fr 1fr}}
+.card{background:#141a30;border:1px solid #26315c;border-radius:14px;padding:14px}
+canvas{width:100%;height:auto;display:block;background:#070a16;border-radius:10px;touch-action:none;cursor:grab}
+label{display:block;margin:12px 0 4px;color:#c6d0ef;font-size:.92rem}input[type=range]{width:100%}
+select,input[type=number]{width:100%;padding:9px;border-radius:8px;border:1px solid #33427a;background:#0d1330;color:#fff}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}button{flex:1;padding:10px;border:0;border-radius:9px;background:#3b5bdb;color:#fff;font-weight:700;cursor:pointer}
+button.alt{background:#26315c}.val{color:#8fd3ff;font-variant-numeric:tabular-nums}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}.stat{background:#0d1330;border-radius:10px;padding:10px}
+.stat b{display:block;font-size:1.05rem;color:#8fd3ff}.stat span{font-size:.8rem;color:#a9b4d4}
+footer{color:#8b96bb;font-size:.85rem;line-height:1.7}.note{font-size:.85rem;color:#93a2ca;line-height:1.6}
+</style>
+</head>
+<body>
+<header><h1>🌀 奇異吸子實驗室</h1>
+<p class="sub">以四階 Runge–Kutta（RK4）真實積分 Lorenz、Rössler 與 Aizawa 三組混沌常微分方程，將三維軌跡投影到畫布。拖曳可旋轉視角，調整參數即時重算軌跡。</p></header>
+<main><div class="grid">
+<section class="card">
+<canvas id="cv" width="760" height="560" aria-label="混沌吸引子三維軌跡"></canvas>
+<p class="note">拖曳旋轉、滾輪／雙指縮放（縮放滑桿亦可）。軌跡為數值積分結果；步長有限時與真解有微小誤差，混沌系統會放大誤差——這正是「蝴蝶效應」，畫面呈現的是定性正確的吸引子形狀，而非逐點精確的長期預測。</p>
+<div class="row"><button id="btnPlay">⏸ 暫停</button><button id="btnReset" class="alt">重設視角</button><button id="btnPng" class="alt">匯出 PNG</button></div>
+</section>
+<aside class="card">
+<label for="selType">吸引子系統</label>
+<select id="selType"><option value="lorenz">Lorenz（洛倫茲）</option><option value="rossler">Rössler（羅斯勒）</option><option value="aizawa">Aizawa（相澤）</option></select>
+<label for="selPreset">參數預設</label><select id="selPreset"></select>
+<label><span id="lab1">σ</span> <span class="val" id="val1"></span></label><input type="range" id="rng1">
+<label><span id="lab2">ρ</span> <span class="val" id="val2"></span></label><input type="range" id="rng2">
+<label><span id="lab3">β</span> <span class="val" id="val3"></span></label><input type="range" id="rng3">
+<label>積分點數 <span class="val" id="valN"></span></label><input type="range" id="rngN" min="2000" max="30000" step="1000" value="14000">
+<label>縮放 <span class="val" id="valZoom"></span></label><input type="range" id="rngZoom" min="40" max="220" value="100">
+<label>自轉速度 <span class="val" id="valSpin"></span></label><input type="range" id="rngSpin" min="0" max="100" value="25">
+<label for="selMode">繪製模式</label>
+<select id="selMode"><option value="trail">軌跡線（漸進描繪）</option><option value="points">點雲</option><option value="both">軌跡線＋點雲</option></select>
+<label for="selColor">著色依據</label>
+<select id="selColor"><option value="height">高度 z</option><option value="speed">瞬時速率</option><option value="time">時間漸層</option></select>
+<h3>軌跡統計</h3><div class="stats">
+<div class="stat"><b id="stBound">—</b><span>座標範圍（max |x|,|y|,|z|）</span></div>
+<div class="stat"><b id="stLyap">—</b><span>最大 Lyapunov 指數（有限時間估計）</span></div>
+<div class="stat"><b id="stSpeed">—</b><span>平均速率 |dx/dt|</span></div>
+<div class="stat"><b id="stHead">—</b><span>目前描繪進度</span></div>
+</div>
+<p class="note" id="eqText"></p>
+</aside></div></main>
+<footer>免責聲明：本站為教育與視覺化用途，數值積分採固定步長 RK4，結果為近似；Lyapunov 指數為有限時間、有限擾動的估計值，不構成嚴格數學證明。所有運算皆在本機瀏覽器完成，不上傳任何資料。</footer>
+<script>
+"use strict";
+/* ---------- core math (pure, testable) ---------- */
+const SYSTEMS={
+ lorenz:{label:"Lorenz",dt:0.005,init:[0.1,0,0],center:[0,0,24],scale:11,
+  params:[{k:"sigma",lab:"σ（Prandtl 數）",min:1,max:30,step:0.1,def:10},
+          {k:"rho",lab:"ρ（Rayleigh 數）",min:0,max:60,step:0.1,def:28},
+          {k:"beta",lab:"β（幾何因子）",min:0.1,max:6,step:0.01,def:8/3}],
+  deriv:(s,p)=>[p.sigma*(s[1]-s[0]),s[0]*(p.rho-s[2])-s[1],s[0]*s[1]-p.beta*s[2]],
+  eq:"dx/dt = σ(y−x)；dy/dt = x(ρ−z)−y；dz/dt = xy−βz。ρ>~24.7 時出現混沌的雙翼吸引子。"},
+ rossler:{label:"Rössler",dt:0.02,init:[1,1,0],center:[0,0,2],scale:22,
+  params:[{k:"a",lab:"a",min:0.01,max:0.5,step:0.005,def:0.2},
+          {k:"b",lab:"b",min:0.01,max:0.5,step:0.005,def:0.2},
+          {k:"c",lab:"c（混沌控制）",min:1,max:12,step:0.05,def:5.7}],
+  deriv:(s,p)=>[-s[1]-s[2],s[0]+p.a*s[1],p.b+s[2]*(s[0]-p.c)],
+  eq:"dx/dt = −y−z；dy/dt = x+ay；dz/dt = b+z(x−c)。c 增大時由週期經倍週期分岔進入混沌。"},
+ aizawa:{label:"Aizawa",dt:0.01,init:[0.1,0,0],center:[0,0,0],scale:230,
+  params:[{k:"a",lab:"a",min:0.5,max:1.4,step:0.01,def:0.95},
+          {k:"b",lab:"b",min:0.1,max:1.2,step:0.01,def:0.7},
+          {k:"c",lab:"c",min:0.1,max:1.2,step:0.01,def:0.6}],
+  deriv:(s,p)=>{const[x,y,z]=s,d=3.5,e=0.25,f=0.1,r=Math.sqrt(x*x+y*y);
+   return[(z-p.b)*x-d*y,(z-p.b)*y+d*x,
+     p.c+p.a*z-z*z*z/3-(x*x+y*y)*(1+e*z)+f*z*x*x*x];},
+  eq:"Aizawa 吸引子（d=3.5, e=0.25, f=0.1 固定）：呈現球面纏繞的環面結構，a、b、c 可調。"}
+};
+const PRESETS={
+ lorenz:[["經典混沌 σ10 ρ28 β8/3",[10,28,8/3]],["高 ρ 雙翼 ρ45",[10,45,8/3]],["穩定螺旋 ρ15（非混沌）",[10,15,8/3]],["σ20 強耦合",[20,28,8/3]]],
+ rossler:[["經典混沌 c=5.7",[0.2,0.2,5.7]],["週期軌道 c=4",[0.2,0.2,4]],["強混沌 c=9",[0.2,0.2,9]],["a=0.35",[0.35,0.2,5.7]]],
+ aizawa:[["經典參數",[0.95,0.7,0.6]],["a=1.1",[1.1,0.7,0.6]],["b=0.4",[0.95,0.4,0.6]],["c=0.9",[0.95,0.7,0.9]]]
+};
+function defaultParams(type){const p={};SYSTEMS[type].params.forEach(q=>p[q.k]=q.def);return p;}
+function rk4Step(deriv,s,p,dt){
+ const k1=deriv(s,p),s2=s.map((v,i)=>v+dt/2*k1[i]),k2=deriv(s2,p),
+ s3=s.map((v,i)=>v+dt/2*k2[i]),k3=deriv(s3,p),
+ s4=s.map((v,i)=>v+dt*k3[i]),k4=deriv(s4,p);
+ return s.map((v,i)=>v+dt/6*(k1[i]+2*k2[i]+2*k3[i]+k4[i]));}
+function integrate(type,params,n,init){
+ const sys=SYSTEMS[type];let s=(init||sys.init).slice();const pts=[];
+ for(let i=0;i<600;i++)s=rk4Step(sys.deriv,s,params,sys.dt); /* discard transient */
+ for(let i=0;i<n;i++){s=rk4Step(sys.deriv,s,params,sys.dt);pts.push(s.slice());}
+ return pts;}
+function project(pt,rotX,rotY,scale,cx,cy,center){
+ let x=pt[0]-center[0],y=pt[1]-center[1],z=pt[2]-center[2];
+ const cyv=Math.cos(rotY),syv=Math.sin(rotY),cxv=Math.cos(rotX),sxv=Math.sin(rotX);
+ const x1=x*cyv+z*syv,z1=-x*syv+z*cyv;          /* rotate about Y */
+ const y2=y*cxv-z1*sxv,z2=y*sxv+z1*cxv;          /* rotate about X */
+ return[cx+x1*scale,cy-y2*scale,z2];}
+function bounds(pts){const b=[0,0,0];pts.forEach(p=>{for(let i=0;i<3;i++)b[i]=Math.max(b[i],Math.abs(p[i]));});return b;}
+function meanSpeed(type,params,pts){const d=SYSTEMS[type].deriv;let s=0;
+ pts.forEach(p=>{const v=d(p,params);s+=Math.hypot(v[0],v[1],v[2]);});return pts.length?s/pts.length:0;}
+/* finite-time max Lyapunov estimate: twin trajectory, periodic renormalisation */
+function estimateLyapunov(type,params,steps){
+ const sys=SYSTEMS[type];let a=sys.init.slice();
+ for(let i=0;i<600;i++)a=rk4Step(sys.deriv,a,params,sys.dt);
+ const eps=1e-8;let b=a.slice();b[0]+=eps;let sum=0,count=0;
+ const renorm=50;
+ for(let i=0;i<steps;i++){a=rk4Step(sys.deriv,a,params,sys.dt);b=rk4Step(sys.deriv,b,params,sys.dt);
+  if((i+1)%renorm===0){const d=Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]);
+   if(d>0){sum+=Math.log(d/eps);count++;b=a.map((v,j)=>v+(b[j]-v)/d*eps);}}}
+ return count?sum/(count*renorm*sys.dt):0;}
+function colorFor(t){ /* t in [0,1] -> hsl string, blue->cyan->yellow->red */
+ return "hsl("+Math.round(240-240*Math.max(0,Math.min(1,t)))+",90%,60%)";}
+
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+const cv=$("cv");let ctx=null;try{ctx=cv&&cv.getContext?cv.getContext("2d"):null;}catch(e){ctx=null;}
+let type="lorenz",params=defaultParams(type),pts=[],rotX=0.9,rotY=0.6,playing=true,head=0;
+function setupSliders(){
+ SYSTEMS[type].params.forEach((q,i)=>{const r=$("rng"+(i+1));
+  r.min=q.min;r.max=q.max;r.step=q.step;r.value=params[q.k];
+  $("lab"+(i+1)).textContent=q.lab;$("val"+(i+1)).textContent=(+params[q.k]).toFixed(3);});
+ const sel=$("selPreset");sel.innerHTML="";
+ PRESETS[type].forEach((pr,i)=>{const o=document.createElement("option");o.value=i;o.textContent=pr[0];sel.appendChild(o);});
+ $("eqText").textContent=SYSTEMS[type].eq;}
+function recompute(){
+ const n=+$("rngN").value;$("valN").textContent=n;
+ pts=integrate(type,params,n);head=Math.min(head||n,n);
+ const b=bounds(pts);$("stBound").textContent=b.map(v=>v.toFixed(1)).join(" / ");
+ $("stSpeed").textContent=meanSpeed(type,params,pts.slice(0,500)).toFixed(2);
+ $("stLyap").textContent=estimateLyapunov(type,params,4000).toFixed(3)+" /時間單位";
+ draw();}
+function draw(){
+ if(!ctx||!pts.length)return;
+ const W=cv.width,H=cv.height,sys=SYSTEMS[type];
+ const zoom=+$("rngZoom").value/100;$("valZoom").textContent=zoom.toFixed(2)+"×";
+ ctx.fillStyle="#070a16";ctx.fillRect(0,0,W,H);
+ const mode=$("selMode").value,colorMode=$("selColor").value;
+ const upto=mode==="points"?pts.length:Math.max(2,Math.floor(head));
+ const zs=pts.map(p=>p[2]),zmin=Math.min.apply(null,zs),zmax=Math.max.apply(null,zs);
+ const sp=pts.slice(0,2000).map(p=>{const v=sys.deriv(p,params);return Math.hypot(v[0],v[1],v[2]);});
+ const smax=Math.max.apply(null,sp)||1;
+ const proj=pts.map(p=>project(p,rotX,rotY,sys.scale*zoom,W/2,H/2,sys.center));
+ const tval=i=>colorMode==="height"?(pts[i][2]-zmin)/((zmax-zmin)||1):
+   colorMode==="time"?i/pts.length:Math.min(1,(sp[Math.min(i,sp.length-1)]||0)/smax);
+ if(mode!=="trail"){for(let i=0;i<pts.length;i+=2){ctx.fillStyle=colorFor(tval(i));
+   ctx.fillRect(proj[i][0],proj[i][1],1.6,1.6);}}
+ if(mode!=="points"){ctx.lineWidth=1.1;let prev=proj[0];
+  for(let i=1;i<upto;i++){ctx.strokeStyle=colorFor(tval(i));ctx.beginPath();
+   ctx.moveTo(prev[0],prev[1]);ctx.lineTo(proj[i][0],proj[i][1]);ctx.stroke();prev=proj[i];}
+  const hp=proj[upto-1];ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(hp[0],hp[1],3.5,0,7);ctx.fill();}
+ $("stHead").textContent=Math.round(upto/pts.length*100)+"%（"+upto+" 點）";}
+function tick(){if(playing){rotY+=+$("rngSpin").value/100*0.01;
+  head+=Math.max(10,pts.length/240);if(head>pts.length)head=2;draw();}
+ if(window.requestAnimationFrame)window.requestAnimationFrame(tick);}
+$("selType").addEventListener("change",e=>{type=e.target.value;params=defaultParams(type);setupSliders();recompute();});
+$("selPreset").addEventListener("change",e=>{const vals=PRESETS[type][+e.target.value][1];
+ SYSTEMS[type].params.forEach((q,i)=>params[q.k]=vals[i]);setupSliders();recompute();});
+[1,2,3].forEach(i=>$("rng"+i).addEventListener("input",e=>{
+ const q=SYSTEMS[type].params[i-1];params[q.k]=+e.target.value;
+ $("val"+i).textContent=(+e.target.value).toFixed(3);recompute();}));
+$("rngN").addEventListener("input",recompute);
+$("rngZoom").addEventListener("input",draw);
+$("rngSpin").addEventListener("input",e=>$("valSpin").textContent=e.target.value);
+$("selMode").addEventListener("change",draw);
+$("selColor").addEventListener("change",draw);
+$("btnPlay").addEventListener("click",e=>{playing=!playing;e.target.textContent=playing?"⏸ 暫停":"▶ 播放";});
+$("btnReset").addEventListener("click",()=>{rotX=0.9;rotY=0.6;$("rngZoom").value=100;draw();});
+$("btnPng").addEventListener("click",()=>{if(!cv||!cv.toDataURL)return;
+ const a=document.createElement("a");a.href=cv.toDataURL("image/png");
+ a.download="strange-attractor-"+type+".png";a.click();});
+let drag=null;
+if(cv&&cv.addEventListener){cv.addEventListener("pointerdown",e=>drag=[e.clientX,e.clientY]);
+ cv.addEventListener("pointermove",e=>{if(!drag)return;
+  rotY+=(e.clientX-drag[0])*0.008;rotX+=(e.clientY-drag[1])*0.008;
+  rotX=Math.max(-1.6,Math.min(1.6,rotX));drag=[e.clientX,e.clientY];draw();});
+ cv.addEventListener("pointerup",()=>drag=null);
+ cv.addEventListener("wheel",e=>{e.preventDefault();
+  $("rngZoom").value=Math.max(40,Math.min(220,+$("rngZoom").value+(e.deltaY<0?8:-8)));draw();},{passive:false});}
+$("valSpin").textContent=$("rngSpin").value;
+setupSliders();recompute();
+if(window.requestAnimationFrame)window.requestAnimationFrame(tick);
+
+window.__app={SYSTEMS,PRESETS,defaultParams,rk4Step,integrate,project,bounds,
+ meanSpeed,estimateLyapunov,colorFor,
+ getState:()=>({type,params:Object.assign({},params),points:pts.length})};
+</script>
+</body>
+</html>
